@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bigram 打字练习</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'Menlo','Consolas','Courier New',monospace;background:#1a1a2e;color:#e0e0e0;min-height:100vh;display:flex;flex-direction:column;align-items:center}
+h1{margin-top:32px;font-size:28px;letter-spacing:2px;color:#e94560}
+#subtitle{color:#888;font-size:13px;margin:6px 0 24px}
+#app{width:90%;max-width:900px;display:flex;flex-direction:column;align-items:center}
+#bigram-display{font-size:96px;letter-spacing:12px;color:#0f3460;background:#16213e;border:3px solid #e94560;border-radius:16px;padding:24px 60px;margin:20px 0;text-align:center;min-width:240px;min-height:160px;display:flex;align-items:center;justify-content:center;transition:border-color .2s,background .2s}
+#bigram-display.correct{border-color:#00e676;background:#0a2e1a}
+#bigram-display.wrong{border-color:#ff1744;background:#2e0a0a}
+#bigram-display.waiting{color:#555;font-size:24px;letter-spacing:1px}
+#progress-bar{width:100%;max-width:600px;height:8px;background:#16213e;border-radius:4px;margin:12px 0;overflow:hidden}
+#progress-fill{height:100%;width:0;background:linear-gradient(90deg,#e94560,#0f3460);border-radius:4px;transition:width .3s}
+#stats{display:flex;gap:32px;margin:16px 0;font-size:14px;color:#aaa}
+#stats span{display:flex;align-items:center;gap:6px}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.dot.green{background:#00e676}
+.dot.red{background:#ff1744}
+.dot.blue{background:#448aff}
+#hint{color:#555;font-size:13px;margin:8px 0 20px;text-align:center;line-height:1.6}
+canvas#heatmap{margin:20px 0;border-radius:8px;background:#0d1117;max-width:90vw}
+#summary{display:none;width:100%;max-width:700px;background:#16213e;border-radius:12px;padding:32px;margin:20px 0}
+#summary h2{color:#e94560;margin-bottom:16px;font-size:22px}
+#summary-table{width:100%;border-collapse:collapse;margin:16px 0;font-size:13px}
+#summary-table th{text-align:left;color:#888;padding:6px 10px;border-bottom:1px solid #333}
+#summary-table td{padding:6px 10px;border-bottom:1px solid #222}
+#summary-table tr:hover{background:#1a2744}
+.bad{color:#ff1744}
+.ok{color:#ffc107}
+.good{color:#00e676}
+#restart-btn{margin-top:20px;padding:12px 36px;font-size:16px;font-family:inherit;background:#e94560;color:#fff;border:none;border-radius:8px;cursor:pointer;transition:background .2s}
+#restart-btn:hover{background:#c73854}
+#round-info{color:#888;font-size:14px;margin-top:4px}
+</style>
+</head>
+<body>
+<h1>Bigram 打字练习</h1>
+<p id="subtitle">针对性练习容易出错的字母组合，改善你的打字姿势</p>
+<div id="app">
+  <div id="bigram-display" class="waiting">按任意键开始练习</div>
+  <div id="progress-bar"><div id="progress-fill"></div></div>
+  <div id="stats">
+    <span><span class="dot green"></span>正确: <b id="s-correct">0</b></span>
+    <span><span class="dot red"></span>错误: <b id="s-wrong">0</b></span>
+    <span><span class="dot blue"></span>平均用时: <b id="s-avg">-</b> ms</span>
+  </div>
+  <p id="hint">直接键盘输入，依次打出显示的两个字母即可<br>每轮练习 30 个组合，完成后查看报告</p>
+  <canvas id="heatmap"></canvas>
+  <div id="summary">
+    <h2>📊 本轮练习报告</h2>
+    <div id="summary-overview"></div>
+    <table id="summary-table">
+      <thead><tr><th>组合</th><th>正确/总次数</th><th>正确率</th><th>平均用时</th></tr></thead>
+      <tbody id="summary-body"></tbody>
+    </table>
+    <button id="restart-btn">再来一轮</button>
+  </div>
+</div>
+<script>
+(function(){
+  var BIGRAMS=[
+    'th','he','in','er','an','re','on','at','en','nd',
+    'ti','es','or','te','of','ed','is','it','al','ar',
+    'st','to','nt','ng','se','ha','as','ou','io','le',
+    've','co','me','de','hi','ri','ro','ic','ne','ea',
+    'ra','ce','li','ch','ll','be','ma','si','om','ur'
+  ];
+  var ROUND_SIZE=30;
+  var LETTERS='abcdefghijklmnopqrstuvwxyz';
+
+  var state='idle';
+  var currentBigram='';
+  var roundIndex=0;
+  var roundBigrams=[];
+  var typedIndex=0;
+  var startTime=0;
+  var timerStarted=false;
+  var roundCorrect=0;
+  var roundWrong=0;
+  var roundTimes=[];
+
+  var bigramStats={};
+
+  var display=document.getElementById('bigram-display');
+  var progressFill=document.getElementById('progress-fill');
+  var sCorrect=document.getElementById('s-correct');
+  var sWrong=document.getElementById('s-wrong');
+  var sAvg=document.getElementById('s-avg');
+  var summaryDiv=document.getElementById('summary');
+  var summaryOverview=document.getElementById('summary-overview');
+  var summaryBody=document.getElementById('summary-body');
+  var restartBtn=document.getElementById('restart-btn');
+  var canvas=document.getElementById('heatmap');
+  var ctx=canvas.getContext('2d');
+
+  function shuffle(arr){
+    var a=arr.slice();
+    for(var i=a.length-1;i>0;i--){
+      var j=Math.floor(Math.random()*(i+1));
+      var t=a[i];a[i]=a[j];a[j]=t;
+    }
+    return a;
+  }
+
+  function pickBigrams(){
+    return shuffle(BIGRAMS).slice(0,ROUND_SIZE);
+  }
+
+  function initBigramStats(bg){
+    if(!bigramStats[bg]){
+      bigramStats[bg]={total:0,correct:0,times:[]};
+    }
+  }
+
+  function startRound(){
+    roundBigrams=pickBigrams();
+    roundIndex=0;
+    roundCorrect=0;
+    roundWrong=0;
+    roundTimes=[];
+    summaryDiv.style.display='none';
+    showBigram();
+  }
+
+  function showBigram(){
+    currentBigram=roundBigrams[roundIndex];
+    typedIndex=0;
+    timerStarted=false;
+    display.className='';
+    display.textContent=currentBigram.toUpperCase();
+    state='typing';
+    progressFill.style.width=(roundIndex/ROUND_SIZE*100)+'%';
+  }
+
+  function handleKey(e){
+    if(state==='idle'){
+      startRound();
+      return;
+    }
+    if(state!=='typing') return;
+
+    var key=e.key.toLowerCase();
+    if(key.length!==1||key<'a'||key>'z') return;
+
+    if(typedIndex===0&&!timerStarted){
+      startTime=performance.now();
+      timerStarted=true;
+    }
+
+    var expected=currentBigram[typedIndex];
+    if(key===expected){
+      typedIndex++;
+      if(typedIndex===2){
+        var elapsed=performance.now()-startTime;
+        initBigramStats(currentBigram);
+        bigramStats[currentBigram].total++;
+        bigramStats[currentBigram].correct++;
+        bigramStats[currentBigram].times.push(elapsed);
+        roundCorrect++;
+        roundTimes.push(elapsed);
+        display.className='correct';
+        state='feedback';
+        updateStats();
+        drawHeatmap();
+        setTimeout(nextOrFinish,400);
+      }
+    }else{
+      initBigramStats(currentBigram);
+      bigramStats[currentBigram].total++;
+      bigramStats[currentBigram].times.push(performance.now()-startTime);
+      roundWrong++;
+      display.className='wrong';
+      state='feedback';
+      updateStats();
+      drawHeatmap();
+      setTimeout(function(){
+        typedIndex=0;
+        timerStarted=false;
+        display.className='';
+        state='typing';
+      },500);
+    }
+  }
+
+  function nextOrFinish(){
+    roundIndex++;
+    if(roundIndex>=ROUND_SIZE){
+      finishRound();
+    }else{
+      showBigram();
+    }
+  }
+
+  function updateStats(){
+    sCorrect.textContent=roundCorrect;
+    sWrong.textContent=roundWrong;
+    if(roundTimes.length>0){
+      var sum=0;
+      for(var i=0;i<roundTimes.length;i++) sum+=roundTimes[i];
+      sAvg.textContent=Math.round(sum/roundTimes.length);
+    }
+  }
+
+  function finishRound(){
+    state='done';
+    progressFill.style.width='100%';
+    display.className='waiting';
+    display.textContent='本轮完成！';
+    showSummary();
+  }
+
+  function showSummary(){
+    summaryDiv.style.display='block';
+    var totalAttempts=roundCorrect+roundWrong;
+    var acc=totalAttempts>0?(roundCorrect/totalAttempts*100).toFixed(1):'0';
+    var sum=0;
+    for(var i=0;i<roundTimes.length;i++) sum+=roundTimes[i];
+    var avg=roundTimes.length>0?Math.round(sum/roundTimes.length):'-';
+
+    summaryOverview.innerHTML=
+      '<p style="font-size:15px;line-height:2">'+
+      '总尝试: <b>'+totalAttempts+'</b> 次 &nbsp;|&nbsp; '+
+      '正确: <b class="good">'+roundCorrect+'</b> &nbsp;|&nbsp; '+
+      '错误: <b class="bad">'+roundWrong+'</b> &nbsp;|&nbsp; '+
+      '正确率: <b>'+acc+'%</b> &nbsp;|&nbsp; '+
+      '平均用时: <b>'+avg+' ms</b></p>';
+
+    summaryBody.innerHTML='';
+    var sorted=roundBigrams.slice();
+    sorted.sort(function(a,b){
+      var sa=bigramStats[a]||{total:0,correct:0};
+      var sb=bigramStats[b]||{total:0,correct:0};
+      var ra=sa.total>0?sa.correct/sa.total:1;
+      var rb=sb.total>0?sb.correct/sb.total:1;
+      return ra-rb;
+    });
+
+    for(var i=0;i<sorted.length;i++){
+      var bg=sorted[i];
+      var s=bigramStats[bg]||{total:0,correct:0,times:[]};
+      var rate=s.total>0?(s.correct/s.total*100).toFixed(1):'0';
+      var tSum=0;
+      for(var j=0;j<s.times.length;j++) tSum+=s.times[j];
+      var tAvg=s.times.length>0?Math.round(tSum/s.times.length):'-';
+      var cls=rate>=90?'good':rate>=70?'ok':'bad';
+      var tr=document.createElement('tr');
+      tr.innerHTML='<td style="font-size:16px;letter-spacing:2px">'+bg.toUpperCase()+'</td>'+
+        '<td>'+s.correct+'/'+s.total+'</td>'+
+        '<td class="'+cls+'">'+rate+'%</td>'+
+        '<td>'+tAvg+' ms</td>';
+      summaryBody.appendChild(tr);
+    }
+  }
+
+  function resizeCanvas(){
+    var containerW=Math.min(700,window.innerWidth*0.9);
+    var dpr=window.devicePixelRatio||1;
+    canvas.style.width=containerW+'px';
+    canvas.style.height=containerW+'px';
+    canvas.width=containerW*dpr;
+    canvas.height=containerW*dpr;
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.scale(dpr,dpr);
+    drawHeatmap();
+  }
+
+  function drawHeatmap(){
+    var w=canvas.width/(window.devicePixelRatio||1);
+    var h=canvas.height/(window.devicePixelRatio||1);
+    var cellW=w/26;
+    var cellH=h/26;
+
+    ctx.clearRect(0,0,w,h);
+    ctx.fillStyle='#0d1117';
+    ctx.fillRect(0,0,w,h);
+
+    var labelSize=Math.max(10,Math.min(14,cellW*0.6));
+    ctx.font=labelSize+'px monospace';
+    ctx.fillStyle='#666';
+    ctx.textAlign='center';
+    ctx.textBaseline='middle';
+
+    for(var i=0;i<26;i++){
+      var x=i*cellW+cellW/2;
+      var y=i*cellH+cellH/2;
+      ctx.fillText(LETTERS[i].toUpperCase(),x,h-4);
+      ctx.fillText(LETTERS[i].toUpperCase(),4,y);
+    }
+
+    var maxErr=0;
+    for(var bg in bigramStats){
+      var s=bigramStats[bg];
+      var err=s.total>0?(s.total-s.correct)/s.total:0;
+      if(err>maxErr) maxErr=err;
+    }
+    if(maxErr===0) maxErr=1;
+
+    for(var bg in bigramStats){
+      var s=bigramStats[bg];
+      if(s.total===0) continue;
+      var c1=bg.charCodeAt(0)-97;
+      var c2=bg.charCodeAt(1)-97;
+      if(c1<0||c1>25||c2<0||c2>25) continue;
+      var errRate=(s.total-s.correct)/s.total;
+      var intensity=errRate/maxErr;
+
+      var r=Math.round(233*intensity);
+      var g=Math.round(69*(1-intensity));
+      var b=Math.round(96*(1-intensity)+30);
+      ctx.fillStyle='rgba('+r+','+g+','+b+','+(0.3+0.7*intensity)+')';
+      ctx.fillRect(c1*cellW+1,c2*cellH+1,cellW-2,cellH-2);
+
+      if(cellW>18){
+        ctx.fillStyle=intensity>0.5?'#fff':'#aaa';
+        ctx.font=Math.max(8,cellW*0.35)+'px monospace';
+        ctx.textAlign='center';
+        ctx.textBaseline='middle';
+        ctx.fillText(Math.round(errRate*100)+'%',c1*cellW+cellW/2,c2*cellH+cellH/2);
+      }
+    }
+
+    ctx.strokeStyle='#222';
+    ctx.lineWidth=0.5;
+    for(var i=0;i<=26;i++){
+      ctx.beginPath();
+      ctx.moveTo(i*cellW,0);
+      ctx.lineTo(i*cellW,26*cellH);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0,i*cellH);
+      ctx.lineTo(26*cellW,i*cellH);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle='#555';
+    ctx.font=Math.max(10,cellW*0.5)+'px monospace';
+    ctx.textAlign='center';
+    ctx.fillText('第一个字母 →',w/2,h-20);
+    ctx.save();
+    ctx.translate(18,h/2);
+    ctx.rotate(-Math.PI/2);
+    ctx.fillText('第二个字母 →',0,0);
+    ctx.restore();
+  }
+
+  function init(){
+    resizeCanvas();
+    document.addEventListener('keydown',handleKey);
+    restartBtn.addEventListener('click',function(){
+      startRound();
+    });
+    var resizeTimeout;
+    window.addEventListener('resize',function(){
+      clearTimeout(resizeTimeout);
+      resizeTimeout=setTimeout(resizeCanvas,150);
+    });
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
